@@ -778,7 +778,7 @@ function handleFirestoreUpdate(key) {
   else if (key === 'finishes_326')    renderFinishes('326');
   else if (key === 'loan_326' || key === 'loan_326_investor') renderLoan('326');
   else if (key === 'market_data')     { renderProjectDetail('330'); renderProjectDetail('326'); }
-  else if (key === 'listing_stats')   { renderProjectDetail('330'); renderProjectDetail('326'); }
+  else if (key === 'listing_stats')   { renderProjectDetail('330'); renderProjectDetail('326'); renderBudget('330'); renderBudget('326'); }
   else if (key === 'permits')         { renderProjectDetail('330'); renderProjectDetail('326'); }
   else if (key === 'employees')       { refreshEmployeeSelects(); renderEmployeeList(); renderTodos('330'); renderTodos('326'); }
   else if (key === 'timelogs')        { renderMyEntries(); renderAdminEntries(); }
@@ -836,7 +836,7 @@ const PLAN_DATA = {
     plan: 'Laurelwood – Left Garage',
     address: '330 Roddy Branch Rd, Rockford, TN 37853',
     mls: '#1343220',
-    listPrice: 775000,
+    listPrice: 749900,
     listDate: '2026-06-03',   // MLS list date — days-on-market computes from this automatically
     listingUrl: 'https://www.zillow.com/homedetails/330-Roddy-Branch-Rd-Rockford-TN-37853/345676968_zpid/',
     sqft1st: 2267, sqft2nd: 502, sqftGarage: 686,
@@ -880,9 +880,9 @@ const PLAN_DATA = {
       'Landscaping & Grading':   { projected: 12000,  note: 'Final grade, seed/sod, minimal landscaping' },
       'Contingency (5%)':        { projected: 25000,  note: '~5% buffer on total projected costs' },
     },
-    projectedSalePrice: 775000,
+    projectedSalePrice: 749900,
     commissionRate: 0.03,
-    compNotes: 'Listed at $775,000 (~$280/sqft), 4bd/3ba. Priced in line with the 334 Roddy Branch new-construction comp ($282/sqft); the creek-bordering lot and premium finishes support the top of the local range.'
+    compNotes: 'Active on MLS at $749,900 (~$271/sqft), 4bd/3ba — reduced from the original $775,000 list. Originally priced in line with the 334 Roddy Branch new-construction comp ($282/sqft); the creek-bordering lot and premium finishes support the upper end of the local range.'
   },
   '326': {
     name: '326 Roddy Branch',
@@ -1428,10 +1428,23 @@ function renderStages(project) {
 }
 
 // ─── BUDGET ────────────────────────────────────────────────────
+// Live list price from the Zillow listing report (listing_stats, auto-synced),
+// or null when there's no synced price yet.
+function zillowPrice(project) {
+  const v = (S.get('listing_stats', {}) || {})[project];
+  const n = Number(v && v.price);
+  return n > 0 ? { price: n, updated: v.updated || '', status: v.status || '' } : null;
+}
+// Projected sale price: the Zillow-synced list price, else the PLAN_DATA figure.
+// (A price saved in the Admin budget editor still overrides this.)
+function salePriceFor(project) {
+  return zillowPrice(project)?.price || PLAN_DATA[project]?.projectedSalePrice || 0;
+}
+
 function getDefaultBudget(p) {
   const plan = PLAN_DATA[p];
   const budgetLines = plan ? Object.values(plan.budget).reduce((s, v) => s + v.projected, 0) : 0;
-  const salePrice = plan?.projectedSalePrice || 0;
+  const salePrice = salePriceFor(p);
   const commission = Math.round(salePrice * (plan?.commissionRate || 0.03));
   return {
     qbBalance: QB_INVENTORY[p].balance,
@@ -2245,7 +2258,9 @@ function renderProjectDetail(project) {
   // Stored overrides from admin
   const stored = S.get('budget_' + project, null);
   const saleOverride = stored?.projectedSalePrice || 0;
-  const displaySale = saleOverride || p.projectedSalePrice;
+  const displaySale = saleOverride || salePriceFor(project);
+  const zp = zillowPrice(project);
+  const priceSrc = saleOverride ? 'Set in Admin' : zp ? `Zillow list price${zp.updated ? ' · synced ' + zp.updated : ''}` : '';
 
   // Commission calculated dynamically from sale price
   const commissionRate = p.commissionRate || 0.03;
@@ -2363,7 +2378,7 @@ function renderProjectDetail(project) {
           </div>
           <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);">
             <div style="font-size:0.72rem;text-transform:uppercase;color:var(--text-muted);margin-bottom:6px;">Recommended List Price</div>
-            <span class="price-tag">${fmt(displaySale)}</span>
+            <span class="price-tag">${fmt(displaySale)}</span>${priceSrc ? `<span style="font-size:0.68rem;color:var(--text-muted);margin-left:6px;">${priceSrc}</span>` : ''}
             <span class="price-range">Conservative: ${fmt(Math.round(displaySale*0.96))} &nbsp;·&nbsp; Optimistic: ${fmt(Math.round(displaySale*1.04))}</span>
             <div style="margin-top:10px;font-size:0.8rem;">
               ${fmt(displaySale)} ÷ ${p.sqftTotal.toLocaleString()} sqft = <strong style="color:var(--text);">$${(displaySale/p.sqftTotal).toFixed(0)}/sqft</strong>
