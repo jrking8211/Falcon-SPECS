@@ -1441,6 +1441,13 @@ function salePriceFor(project) {
   return zillowPrice(project)?.price || PLAN_DATA[project]?.projectedSalePrice || 0;
 }
 
+// Live QuickBooks cost to date (Inventory Asset): GL register total, then the
+// qb_balance doc, then the hardcoded QB_INVENTORY fallback.
+function qbCostToDate(project) {
+  const glBal = computePhases(project).balance;
+  return glBal ?? S.get('qb_balance_' + project, null)?.balance ?? QB_INVENTORY[project].balance;
+}
+
 function getDefaultBudget(p) {
   const plan = PLAN_DATA[p];
   const budgetLines = plan ? Object.values(plan.budget).reduce((s, v) => s + v.projected, 0) : 0;
@@ -1467,10 +1474,13 @@ function renderBudget(project) {
   // Total Cost Budget = sum of the phase budget allocations (the "budget actual"
   // section), so the header always matches and tracks any phase edits.
   const budget = PHASE_ORDER.reduce((s, ph) => s + phaseBudget(project, ph), 0);
+  // A finished house is costed on what it actually cost in QuickBooks, not the plan.
+  const built = projectBuilt(project);
+  const costBasis = built ? Math.round(qb) : budget;
   const salePrice = b.projectedSalePrice || 0;
   const commissionRate = (PLAN_DATA[project] && PLAN_DATA[project].commissionRate) || 0.03;
   const commission = Math.round(salePrice * commissionRate);
-  const allInCost = budget + commission;          // construction budget + sale commission (a real cost to sell)
+  const allInCost = costBasis + commission;       // build cost + sale commission (a real cost to sell)
   const projectedProfit = salePrice - allInCost;  // net of commission
   const costRemaining = budget - qb;              // construction-only (commission is paid at closing, not a build cost)
   const pct = budget > 0 ? Math.min(120, Math.round(qb / budget * 100)) : 0;
@@ -1496,13 +1506,13 @@ function renderBudget(project) {
           <div style="font-size:0.68rem;color:var(--text-muted);margin-top:4px;">Inventory Asset</div>
         </div>
         <div class="budget-item">
-          <div class="b-label">Total Cost Budget</div>
-          <div class="b-value">${budget ? fmt(budget) : '—'}</div>
-          <div style="font-size:0.68rem;color:var(--text-muted);margin-top:4px;">Sum of phase budget</div>
+          <div class="b-label">${built ? 'Final Build Cost' : 'Total Cost Budget'}</div>
+          <div class="b-value">${costBasis ? fmt(costBasis) : '—'}</div>
+          <div style="font-size:0.68rem;color:var(--text-muted);margin-top:4px;">${built ? `Actual from QuickBooks · plan was ${fmt(budget)}` : 'Sum of phase budget'}</div>
         </div>
         <div class="budget-item">
-          <div class="b-label">Cost Remaining</div>
-          <div class="b-value ${costRemaining >= 0 ? 'green' : 'red'}">${budget ? fmt(costRemaining) : '—'}</div>
+          <div class="b-label">${built ? (costRemaining >= 0 ? 'Under Plan' : 'Over Plan') : 'Cost Remaining'}</div>
+          <div class="b-value ${costRemaining >= 0 ? 'green' : 'red'}">${budget ? fmt(built ? Math.round(Math.abs(costRemaining)) : costRemaining) : '—'}</div>${built ? `<div style="font-size:0.68rem;color:var(--text-muted);margin-top:4px;">Build complete — final cost vs. phase plan</div>` : ''}
         </div>
         <div class="budget-item">
           <div class="b-label">Projected Sale Price</div>
@@ -2251,7 +2261,7 @@ function renderProjectDetail(project) {
   if (!p || !p.sqftTotal) { container.innerHTML = ''; return; }
 
   const market = getMarketData();
-  const qbSpent = QB_INVENTORY[project].balance;
+  const qbSpent = qbCostToDate(project);
   const budgetEntries = Object.entries(p.budget);
   const totalBudgetLines = budgetEntries.reduce((s, [, v]) => s + v.projected, 0);
 
@@ -2265,9 +2275,12 @@ function renderProjectDetail(project) {
   // Commission calculated dynamically from sale price
   const commissionRate = p.commissionRate || 0.03;
   const commission = Math.round(displaySale * commissionRate);
-  // 326: the phase budget (predicted from 330's actual costs) — same total as its
-  // Budget Snapshot. 330: handoff projected all-in, else the line-item estimate.
-  const baseCost = project === '326'
+  // Finished house: actual QuickBooks cost. 326: the phase budget (predicted from
+  // 330's actual costs) — same total as its Budget Snapshot. Otherwise the
+  // handoff projected all-in, else the line-item estimate.
+  const built = projectBuilt(project);
+  const baseCost = built ? Math.round(qbSpent)
+    : project === '326'
     ? PHASE_ORDER.reduce((s, ph) => s + phaseBudget(project, ph), 0)
     : (p.projectedAllIn || totalBudgetLines);
   const totalProjected = baseCost + commission;
@@ -2394,6 +2407,7 @@ function renderProjectDetail(project) {
               <div style="text-align:right;font-size:0.8rem;color:var(--text-muted);">
                 Sale: ${fmt(displaySale)}<br>
                 Cost: (${fmt(totalProjected)})<br>
+                ${built ? `<span style="font-size:0.68rem;">actual QB cost + ${fmt(commission)} commission</span>` : ''}
               </div>
             </div>
           </div>
