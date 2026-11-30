@@ -2294,39 +2294,48 @@ function renderProjectDetail(project) {
   // ROI calculator defaults — cash-on-cash uses Falcon's cash in (cost − financed draws).
   const hasFinancing = !!LOAN_INFO[project];   // 326 is financed even before any draw is recorded
   const financed = loanDrawn(project);
-  const cashInvested = Math.max(0, totalProjected - financed);
-  const roiCostPct = totalProjected > 0 ? projProfit / totalProjected * 100 : 0;
-  const cocPct     = cashInvested  > 0 ? projProfit / cashInvested  * 100 : 0;
-  const roiInput = (lbl, id, val) => `<div style="flex:1;min-width:140px;">
+  // Inputs (sale, build cost, selling costs, cash in) are what-if fields; edits
+  // persist on this device (roi_scenario_<project>) so a data sync re-render
+  // doesn't wipe them. Untouched fields keep following live data. ↺ Reset clears.
+  const roiInput = (lbl, id, val, opts = {}) => `<div style="flex:1;min-width:140px;">
         <div class="s-lbl" style="margin-bottom:4px;">${lbl}</div>
-        <input id="roi-${id}-${project}" type="number" class="alloc-input" style="width:100%;" value="${Math.round(val)}" oninput="recalcROI('${project}')">
+        <input id="roi-${id}-${project}" type="number" class="alloc-input" style="width:100%;" value="${val}" min="0"${opts.step ? ` step="${opts.step}"` : ''} oninput="roiEdit('${project}','${id}',this.value)">
+        ${opts.sub ? `<div id="roi-sub-${id}-${project}" style="font-size:0.66rem;color:var(--text-muted);margin-top:3px;">${opts.sub}</div>` : ''}
       </div>`;
-  const roiOut = (lbl, id, val, pos, sub) => `<div style="flex:1;min-width:140px;background:var(--surface2);border-radius:8px;padding:12px 14px;">
+  const roiOut = (lbl, id, sub) => `<div style="flex:1;min-width:140px;background:var(--surface2);border-radius:8px;padding:12px 14px;">
         <div class="s-lbl">${lbl}</div>
-        <div id="roi-out-${id}-${project}" style="font-weight:800;font-size:1.3rem;margin-top:2px;color:${pos?'var(--green)':'var(--red)'};">${val}</div>
+        <div id="roi-out-${id}-${project}" style="font-weight:800;font-size:1.3rem;margin-top:2px;">—</div>
         ${sub?`<div style="font-size:0.66rem;color:var(--text-muted);margin-top:2px;">${sub}</div>`:''}
       </div>`;
   const roiCard = `
-    <div class="card">
+    <div class="card" id="roi-card-${project}" data-financed="${financed}">
       <div class="section-header">
         <div class="card-title">ROI Calculator</div>
         <span class="badge badge-gray">What-if scenario</span>
       </div>
-      <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
+      <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
         ${roiInput('Sale price', 'sale', displaySale)}
-        ${roiInput('All-in cost', 'cost', totalProjected)}
-        ${roiInput('Cash invested', 'cash', cashInvested)}
+        ${roiInput(built ? 'Build cost (actual QB)' : 'Build cost (budget)', 'cost', baseCost)}
+        ${roiInput('Seller-paid closing costs ($)', 'closing', 0, { sub: 'concessions, title, attorney, etc.' })}
+      </div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
+        ${roiInput('Listing agent commission (%)', 'list', +(commissionRate * 100).toFixed(2), { step: 0.25, sub: '&nbsp;' })}
+        ${roiInput("Buyer's agent commission (%)", 'buyer', 0, { step: 0.25, sub: '&nbsp;' })}
+        ${roiInput('Cash invested', 'cash', 0, { sub: hasFinancing ? 'all-in cost − loan draws' : 'all-in cost (all Falcon cash)' })}
       </div>
       <div style="display:flex;gap:10px;flex-wrap:wrap;">
-        ${roiOut('Net profit', 'profit', fmt(projProfit), projProfit>=0, 'sale − all-in cost')}
-        ${roiOut('ROI · return on cost', 'roicost', roiCostPct.toFixed(1)+'%', roiCostPct>=0, 'profit ÷ all-in cost')}
-        ${roiOut('Cash-on-cash', 'coc', cocPct.toFixed(1)+'%', cocPct>=0, 'profit ÷ cash in' + (financed>0?` · financed ${fmt(financed)}`:''))}
+        ${roiOut('Net proceeds', 'proceeds', 'sale − commissions − closing costs')}
+        ${roiOut('Net profit', 'profit', 'net proceeds − build cost')}
+        ${roiOut('ROI · return on cost', 'roicost', 'profit ÷ all-in cost')}
+        ${roiOut('Cash-on-cash', 'coc', 'profit ÷ cash in' + (financed>0?` · financed ${fmt(financed)}`:''))}
       </div>
+      <div id="roi-breakdown-${project}" style="font-size:0.72rem;color:var(--text-muted);margin-top:8px;"></div>
       <div style="margin-top:10px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
         <div style="font-size:0.7rem;color:var(--text-muted);font-style:italic;">
           ${hasFinancing
-            ? `326 is financed by the Pinnacle + investor loans. Cash invested defaults to all-in cost minus draws to date (${fmt(financed)} drawn), so cash-on-cash reflects leverage — edit cash invested to model your expected equity at completion.`
-            : `This home is all Falcon cash — cash invested = all-in cost, so cash-on-cash matches return on cost. Edit any field for what-ifs.`}
+            ? `326 is financed by the Pinnacle + investor loans. Cash invested follows all-in cost minus draws to date (${fmt(financed)} drawn) until you edit it — set it to model your expected equity at completion.`
+            : `This home is all Falcon cash — cash invested follows all-in cost until you edit it, so cash-on-cash matches return on cost.`}
+          Edits are saved on this device; ↺ Reset returns every field to live data.
         </div>
         <button onclick="resetROI('${project}')" style="background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:5px 12px;font-size:0.72rem;cursor:pointer;white-space:nowrap;">↺ Reset</button>
       </div>
@@ -2415,6 +2424,7 @@ function renderProjectDetail(project) {
         </div>
       </div>
     ${roiCard}`;
+  applyROIScenario(project);
 }
 
 // Total drawn across a project's construction/investor loans (0 if cash-financed).
@@ -2435,20 +2445,58 @@ function loanDrawn(project) {
   }, 0);
 }
 
-// Live recompute of the ROI calculator from its three editable inputs.
-function recalcROI(project) {
-  const num = id => { const el = document.getElementById(id); return el ? (parseFloat(el.value) || 0) : 0; };
-  const sale = num('roi-sale-' + project), cost = num('roi-cost-' + project), cash = num('roi-cash-' + project);
-  const profit  = sale - cost;
-  const roiCost = cost > 0 ? profit / cost * 100 : 0;
-  const coc     = cash > 0 ? profit / cash * 100 : 0;
-  const set = (id, txt, pos) => { const el = document.getElementById(id); if (el) { el.textContent = txt; el.style.color = pos ? 'var(--green)' : 'var(--red)'; } };
-  set('roi-out-profit-' + project,  fmt(profit),           profit  >= 0);
-  set('roi-out-roicost-' + project, roiCost.toFixed(1) + '%', roiCost >= 0);
-  set('roi-out-coc-' + project,     coc.toFixed(1) + '%',     coc     >= 0);
+// ROI calculator what-if edits, saved per device so a data-sync re-render keeps them.
+const ROI_FIELDS = ['sale', 'cost', 'closing', 'list', 'buyer', 'cash'];
+function getROIScenario(project) { return S.get('roi_scenario_' + project, {}) || {}; }
+function saveROIScenario(project, sc) { try { S.setLocal('roi_scenario_' + project, sc); } catch {} }
+function roiEdit(project, field, value) {
+  const sc = getROIScenario(project);
+  sc[field] = value;
+  saveROIScenario(project, sc);
+  recalcROI(project);
 }
-// Restore the calculator inputs to live data (re-render clears what-if edits).
-function resetROI(project) { renderProjectDetail(project); }
+// After a render: put the saved edits back over the live defaults, then compute.
+function applyROIScenario(project) {
+  const sc = getROIScenario(project);
+  ROI_FIELDS.forEach(f => {
+    const el = document.getElementById('roi-' + f + '-' + project);
+    if (el && sc[f] !== undefined && sc[f] !== '') el.value = sc[f];
+  });
+  recalcROI(project);
+}
+
+// Live recompute of the ROI calculator. Selling costs (both commissions +
+// seller-paid closing costs) come out of the sale; all-in cost = build cost +
+// selling costs. Cash invested follows all-in cost − loan draws until edited.
+function recalcROI(project) {
+  const el  = f => document.getElementById('roi-' + f + '-' + project);
+  const num = f => { const e = el(f); return e ? (parseFloat(e.value) || 0) : 0; };
+  const sale = num('sale'), cost = num('cost'), closing = num('closing');
+  const listAmt  = Math.round(sale * num('list')  / 100);
+  const buyerAmt = Math.round(sale * num('buyer') / 100);
+  const selling  = listAmt + buyerAmt + closing;
+  const proceeds = sale - selling;
+  const profit   = proceeds - cost;
+  const allIn    = cost + selling;
+  const financed = Number(document.getElementById('roi-card-' + project)?.dataset.financed) || 0;
+  const cashEl = el('cash');
+  if (cashEl && getROIScenario(project).cash === undefined) cashEl.value = Math.max(0, Math.round(allIn - financed));
+  const cash = num('cash');
+  const roiCost = allIn > 0 ? profit / allIn * 100 : 0;
+  const coc     = cash  > 0 ? profit / cash  * 100 : 0;
+  const set = (id, txt, pos) => { const e = document.getElementById(id); if (e) { e.textContent = txt; e.style.color = pos ? 'var(--green)' : 'var(--red)'; } };
+  set('roi-out-proceeds-' + project, fmt(proceeds),            proceeds >= 0);
+  set('roi-out-profit-' + project,   fmt(profit),              profit   >= 0);
+  set('roi-out-roicost-' + project,  roiCost.toFixed(1) + '%', roiCost  >= 0);
+  set('roi-out-coc-' + project,      coc.toFixed(1) + '%',     coc      >= 0);
+  const sub = (f, txt) => { const e = document.getElementById('roi-sub-' + f + '-' + project); if (e) e.textContent = txt; };
+  sub('list',  '= ' + fmt(listAmt));
+  sub('buyer', '= ' + fmt(buyerAmt));
+  const bd = document.getElementById('roi-breakdown-' + project);
+  if (bd) bd.textContent = `Selling costs ${fmt(selling)} = listing ${fmt(listAmt)} + buyer's agent ${fmt(buyerAmt)} + closing ${fmt(closing)} · All-in cost ${fmt(allIn)} (build ${fmt(cost)} + selling ${fmt(selling)})`;
+}
+// Restore every calculator field to live data (clears the saved what-if edits).
+function resetROI(project) { saveROIScenario(project, {}); renderProjectDetail(project); }
 
 // ─── PHASE BUDGET (spent vs budget) ───────────────────────────
 function renderPhaseBudget(project) {
