@@ -274,7 +274,7 @@
       .form-group.full { grid-column: 1; }
       .budget-grid { grid-template-columns: repeat(2, 1fr); }
       header { padding: 12px 16px; }
-      /* shrink tabs so all four (330 / 326 / Time Log / Admin) fit without hidden side-scroll */
+      /* shrink tabs so all five (326 / Peak Hill / Sold / Time Log / Admin) fit without hidden side-scroll */
       .tabs { padding: 0 6px; }
       .tab { flex: 1 1 0; text-align: center; padding: 11px 4px; font-size: 0.72rem; }
       .section-nav { padding: 7px 10px; gap: 6px; }
@@ -314,17 +314,21 @@
   </div>
 </header>
 <div class="tabs">
-  <div class="tab active" onclick="switchTab('p330')">330 Roddy Branch</div>
-  <div class="tab" onclick="switchTab('p326')">326 Roddy Branch</div>
+  <div class="tab active" onclick="switchTab('p326')">326 Roddy Branch</div>
   <div class="tab" onclick="switchTab('p600')">🏘 Peak Hill</div>
+  <div class="tab" onclick="switchTab('p330')">✓ Sold</div>
   <div class="tab" onclick="switchTab('timelog')">⏱ Time Log</div>
   <div class="tab" onclick="requireAdmin('admin')">⚙ Admin</div>
 </div>
 <div id="section-nav" class="section-nav"></div>
 </div>
 
-<!-- 330 RODDY BRANCH -->
-<div class="view active" id="view-p330">
+<!-- SOLD HOMES: 330 RODDY BRANCH -->
+<div class="view" id="view-p330">
+  <div style="margin-bottom:16px;">
+    <div style="font-size:0.72rem;text-transform:uppercase;letter-spacing:1.5px;color:var(--text-muted);">Sold Homes</div>
+    <div style="font-size:1.2rem;font-weight:800;margin-top:2px;">330 Roddy Branch</div>
+  </div>
   <div id="budget-330"></div>
   <div id="todo-330"></div>
   <div id="projdetail-330"></div>
@@ -383,7 +387,7 @@
 </div>
 
 <!-- 326 RODDY BRANCH -->
-<div class="view" id="view-p326">
+<div class="view active" id="view-p326">
   <div id="budget-326"></div>
   <div id="todo-326"></div>
   <div id="projdetail-326"></div>
@@ -919,7 +923,12 @@ const PLAN_DATA = {
     beds: 4, baths: 3,
     stories: '1.5',
     mls: '#1343836',
-    listPrice: 789000,
+    // Off the market: hides the MLS number, day count and views, and ignores the
+    // Zillow price feed. To relist, delete offMarket and set the new mls + listDate
+    // (the day count restarts from listDate).
+    offMarket: { since: '2026-12-22', plan: 'Relisting in a few months' },
+    listPrice: 745000,
+    priceSetOn: '2026-12-22',   // an Admin price saved before this date is out of date and ignored
     listDate: '2026-06-08',   // MLS list date — days-on-market computes from this automatically
     listingUrl: 'https://www.zillow.com/homedetails/326-Roddy-Branch-Rd-Rockford-TN-37853/345676770_zpid/',
     listingDesc: 'New construction by Falcon Development, built on a floor plan similar to the neighboring 330 Roddy Branch. Oversized lot between Maryville and Knoxville with everything you need on the main floor. 4 bed / 3 full bath — 3 bedrooms on the main level plus a private upstairs bedroom or bonus room with its own full bath, ideal for guests, a home office, or extra living space. Open-concept layout flows from the living area into the kitchen and dining and out to the covered back porch for effortless indoor-outdoor entertaining. Country-style living just minutes from Pellissippi Parkway, with quick access to downtown Knoxville, Maryville, shopping and dining. Features: tile showers, high-end LVP throughout, fireplace, kitchen island, butler\'s pantry, and a separate laundry room.',
@@ -951,9 +960,9 @@ const PLAN_DATA = {
       'Landscaping & Grading':     { projected: 12000,  note: 'Final grade, seed/sod, minimal landscaping' },
       'Contingency (5%)':          { projected: 26000,  note: '~5% buffer — steeper roof and dormer add risk' },
     },
-    projectedSalePrice: 789000,
+    projectedSalePrice: 745000,
     commissionRate: 0.03,
-    compNotes: 'Active on MLS at $789,000 (~$282/sqft), 4bd/3ba — raised from the original $775,000 list on 7/14/26. Mirror of 330 with a steeper 9:12 roof + dormer and right-entry garage; the $282/sqft comp basis supports the increase.'
+    compNotes: 'Off the market as of 12/22/26; plan is to relist at $745,000 (~$266/sqft), 4bd/3ba. Previously listed 6/8/26 at $775,000 and raised to $789,000 on 7/14/26. Mirror of 330 (sold 12/22/26 for $730,000) with a steeper 9:12 roof + dormer and right-entry garage.'
   }
 };
 
@@ -1007,10 +1016,12 @@ const INDUSTRY_PCT = {
   'Punch List': 3,
 };
 
-// Saved stage progress; a sold house always shows Listing / Sale complete.
+// Saved stage progress; a sold house always shows Listing / Sale complete, and an
+// off-market house always shows Listed as not started.
 function phaseStageStore(project) {
   const store = { ...S.get('phasestages_' + project, {}) };
   if (SALES[project]) PHASE_STAGES['Listing / Sale'].forEach(st => { store['Listing / Sale::' + st] = 'complete'; });
+  if (PLAN_DATA[project]?.offMarket) delete store['Listing / Sale::Listed'];
   return store;
 }
 
@@ -1100,7 +1111,7 @@ function currentPhaseLabel(project) {
   });
   if (latestActive) return latestActive;
   if (allDone) return phaseStageStatus(project, 'Listing / Sale').status === 'done'
-    ? 'Sold / Closed' : 'Construction complete — listed for sale';
+    ? 'Sold / Closed' : PLAN_DATA[project]?.offMarket ? 'Construction complete — off market' : 'Construction complete — listed for sale';
   const next = constr.find(ph => phaseStageStatus(project, ph).status !== 'done');
   return next ? next + ' (next up)' : 'Not started';
 }
@@ -1476,11 +1487,20 @@ function renderStages(project) {
 
 // ─── BUDGET ────────────────────────────────────────────────────
 // Live list price from the Zillow listing report (listing_stats, auto-synced),
-// or null when there's no synced price yet.
+// or null when there's no synced price yet or the house is off the market.
 function zillowPrice(project) {
+  if (PLAN_DATA[project]?.offMarket) return null;
   const v = (S.get('listing_stats', {}) || {})[project];
   const n = Number(v && v.price);
   return n > 0 ? { price: n, updated: v.updated || '', status: v.status || '' } : null;
+}
+// Sale price saved in the Admin budget editor, or 0 if there isn't one or it was
+// saved before the plan's asking price was last changed (priceSetOn).
+function adminSalePrice(project) {
+  const b = S.get('budget_' + project, null);
+  const setOn = PLAN_DATA[project]?.priceSetOn;
+  if (!b || (setOn && (b.lastSync || '') < setOn)) return 0;
+  return Number(b.projectedSalePrice) || 0;
 }
 // Projected sale price: the Zillow-synced list price, else the PLAN_DATA figure.
 // (A price saved in the Admin budget editor still overrides this.)
@@ -1552,7 +1572,7 @@ function renderBudget(project) {
   // A finished house is costed on what it actually cost in QuickBooks, not the plan.
   const built = projectBuilt(project);
   const costBasis = built ? Math.round(qb) : budget;
-  const salePrice = b.projectedSalePrice || 0;
+  const salePrice = adminSalePrice(project) || salePriceFor(project);
   const commissionRate = (PLAN_DATA[project] && PLAN_DATA[project].commissionRate) || 0.03;
   const commission = Math.round(salePrice * commissionRate);
   const allInCost = costBasis + commission;       // build cost + sale commission (a real cost to sell)
@@ -2342,9 +2362,8 @@ function renderProjectDetail(project) {
   const totalBudgetLines = budgetEntries.reduce((s, [, v]) => s + v.projected, 0);
 
   // Stored overrides from admin
-  const stored = S.get('budget_' + project, null);
   const sold = saleResult(project);
-  const saleOverride = sold ? 0 : (stored?.projectedSalePrice || 0);
+  const saleOverride = sold ? 0 : adminSalePrice(project);
   const displaySale = saleOverride || salePriceFor(project);
   const zp = zillowPrice(project);
   const priceSrc = saleOverride ? 'Set in Admin' : zp ? `Zillow list price${zp.updated ? ' · synced ' + zp.updated : ''}` : '';
@@ -2459,7 +2478,8 @@ function renderProjectDetail(project) {
     <div class="card">
         <div class="section-header">
           <div class="card-title">Comparable Sales &amp; Pricing</div>
-          ${p.mls ? `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          ${p.offMarket ? `<span class="badge badge-gray" title="Off market since ${saleDateLabel(p.offMarket.since)}">Off market · ${p.offMarket.plan}</span>`
+          : p.mls ? `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             ${p.listingUrl
               ? `<a href="${p.listingUrl}" target="_blank" rel="noopener" title="View the public listing" style="font-size:0.72rem;background:rgba(93,179,228,0.15);color:var(--blue);padding:2px 8px;border-radius:4px;font-weight:600;text-decoration:none;">MLS ${p.mls} ↗</a>`
               : `<span style="font-size:0.72rem;background:rgba(93,179,228,0.15);color:var(--blue);padding:2px 8px;border-radius:4px;font-weight:600;">MLS ${p.mls}</span>`}
@@ -2485,7 +2505,7 @@ function renderProjectDetail(project) {
             </div>`).join('')}
           </div>
           ${sold ? soldBlock : `<div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);">
-            <div style="font-size:0.72rem;text-transform:uppercase;color:var(--text-muted);margin-bottom:6px;">Recommended List Price</div>
+            <div style="font-size:0.72rem;text-transform:uppercase;color:var(--text-muted);margin-bottom:6px;">${p.offMarket ? 'Asking Price at Relist' : 'Recommended List Price'}</div>
             <span class="price-tag">${fmt(displaySale)}</span>${priceSrc ? `<span style="font-size:0.68rem;color:var(--text-muted);margin-left:6px;">${priceSrc}</span>` : ''}
             <span class="price-range">Conservative: ${fmt(Math.round(displaySale*0.96))} &nbsp;·&nbsp; Optimistic: ${fmt(Math.round(displaySale*1.04))}</span>
             <div style="margin-top:10px;font-size:0.8rem;">
@@ -3716,7 +3736,7 @@ function renderFinishes(project) {
 function renderBudgetEditor() {
   const container = document.getElementById('budget-editor');
   if (!container) return;
-  const projects = [{ k:'330', n:'330 Roddy Branch' }, { k:'326', n:'326 Roddy Branch' }];
+  const projects = [{ k:'326', n:'326 Roddy Branch' }, { k:'330', n:'330 Roddy Branch' }];
   container.innerHTML = projects.map(p => {
     const sold = saleResult(p.k);
     if (sold) return `<div style="margin-bottom:20px;">
@@ -3746,7 +3766,7 @@ function renderBudgetEditor() {
         </div>
         <div class="form-group">
           <label>Projected Sale Price</label>
-          <input type="number" id="b-${p.k}-projectedSalePrice" value="${b.projectedSalePrice||''}" placeholder="0" min="0">
+          <input type="number" id="b-${p.k}-projectedSalePrice" value="${adminSalePrice(p.k) || salePriceFor(p.k) || ''}" placeholder="0" min="0">
         </div>
       </div>
       <button class="btn btn-primary btn-sm" onclick="saveBudget('${p.k}','${p.n}')">Save ${p.n}</button>
@@ -3828,7 +3848,7 @@ function changeAdminPin() {
 }
 
 // ─── TABS ──────────────────────────────────────────────────────
-const TAB_IDS = ['p330','p326','p600','timelog','admin'];
+const TAB_IDS = ['p326','p600','p330','timelog','admin'];   // same order as the .tabs markup
 
 function switchTab(name) {
   document.querySelectorAll('.tab').forEach((t,i) => t.classList.toggle('active', TAB_IDS[i]===name));
