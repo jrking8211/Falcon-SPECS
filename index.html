@@ -829,6 +829,32 @@ const lotStatusClass = s => ({ 'Planned':'ms-not-ordered', 'Site Prep':'ms-order
 // 14 lots — first 7 are 2BR, last 7 are 3BR (each lot's model is editable).
 const LOTS_DEFAULT = Array.from({ length: 14 }, (_, i) => ({ id: 'L' + (i + 1), num: i + 1, model: i < 7 ? '2BR' : '3BR', buildCost: null, status: 'Planned' }));
 
+// ─── CLOSED SALES — final, locked numbers ────────────────────
+// Once a house sells, its closing entry in QuickBooks credits the Inventory Asset
+// account back to $0. Listing the sale here freezes the project on its final
+// numbers, so later syncs can't change (or zero out) its cost, price or profit.
+// Figures come from the settlement statement + the QuickBooks closing entry.
+const SALES = {
+  '330': {
+    closed: '2026-12-22', price: 730000,
+    concessions: 20000, commission: 14200, titleFees: 575,
+    finalCost: 581824.40,   // Inventory Asset balance cleared by journal "330 Roddy Closing"
+  },
+};
+// Net sale result for a sold project, or null if it hasn't sold.
+function saleResult(project) {
+  const s = SALES[project];
+  if (!s) return null;
+  const cents = n => Math.round(n * 100) / 100;
+  const selling = cents(s.concessions + s.commission + s.titleFees);
+  const net     = cents(s.price - selling);
+  const allIn   = cents(s.finalCost + selling);
+  const profit  = cents(net - s.finalCost);
+  return { ...s, selling, net, allIn, profit, roi: profit / allIn * 100, margin: profit / s.price * 100 };
+}
+const fmt2 = n => '$' + Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const saleDateLabel = d => new Date(d + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+
 // ─── PLAN DATA (extracted from Laurelwood plans) ─────────────
 const PLAN_DATA = {
   '330': {
@@ -981,10 +1007,17 @@ const INDUSTRY_PCT = {
   'Punch List': 3,
 };
 
+// Saved stage progress; a sold house always shows Listing / Sale complete.
+function phaseStageStore(project) {
+  const store = { ...S.get('phasestages_' + project, {}) };
+  if (SALES[project]) PHASE_STAGES['Listing / Sale'].forEach(st => { store['Listing / Sale::' + st] = 'complete'; });
+  return store;
+}
+
 // Roll-up status for a phase from its sub-stage completion.
 function phaseStageStatus(project, phaseName) {
   const stages = PHASE_STAGES[phaseName] || [];
-  const store = S.get('phasestages_' + project, {});
+  const store = phaseStageStore(project);
   let done = 0, started = 0;
   stages.forEach(st => {
     const s = store[phaseName + '::' + st];
@@ -1030,7 +1063,9 @@ function predictedBudget326() {
   const map = {};
   PHASE_ORDER.forEach(phase => {
     if (PREDICT_EXCLUDE_326.has(phase)) return;
-    const done = phaseStageStatus('330', phase).status === 'done';
+    // Selling costs post at closing, not to 330's inventory, so there's no
+    // Listing / Sale actual to copy — keep using the plan for that phase.
+    const done = phase !== 'Listing / Sale' && phaseStageStatus('330', phase).status === 'done';
     const basis = done ? (spent[phase] || 0) : phaseBudget('330', phase);
     map[phase] = { value: Math.round(basis * SIZE_FACTOR_326 * (PHASE_PREMIUM_326[phase] || 1)),
                    basis: done ? 'actual' : 'plan' };
@@ -1055,6 +1090,7 @@ function phaseBudget(project, phaseName) {
 // edge of active construction work. Listing/Sale runs in parallel (spec homes
 // list mid-build) so it's excluded from the construction current-phase.
 function currentPhaseLabel(project) {
+  if (SALES[project]) return `Sold / Closed — ${saleDateLabel(SALES[project].closed)}`;
   const constr = PHASE_ORDER.filter(ph => ph !== 'Listing / Sale' && ph !== 'Loan / Financing' && ph !== 'Utilities / Site Fees');
   let latestActive = null, allDone = true;
   constr.forEach(ph => {
@@ -1177,6 +1213,16 @@ function parseGLRows(gl) {
   return report ? flattenQBOReport(report) : null;
 }
 
+// A project's GL cost rows. For a sold house, skip the closing entry that clears
+// inventory (it isn't a build cost) and anything dated after the closing.
+function projectGLRows(project) {
+  const rows = parseGLRows(S.get('gl_' + project, null));
+  const sale = SALES[project];
+  if (!rows || !sale) return rows;
+  return rows.filter(r => Math.abs((Number(r.amount) || 0) + sale.finalCost) >= 0.01
+                       && !(r.date && r.date > sale.closed));
+}
+
 // Build phase rows from the live GL doc; falls back to plan-only (spent 0) if no GL yet.
 // Also returns the live Inventory-Asset balance = sum of all register rows.
 function computePhases(project) {
@@ -1185,7 +1231,7 @@ function computePhases(project) {
   PHASE_ORDER.forEach(ph => spentByPhase[ph] = 0);
   let hasData = false;
   let balance = null;
-  const rows = parseGLRows(gl);
+  const rows = projectGLRows(project);
   if (rows && rows.length) {
     hasData = true;
     let total = 0;
@@ -1197,6 +1243,7 @@ function computePhases(project) {
     });
     balance = Math.round(total * 100) / 100;
   }
+  if (SALES[project]) balance = SALES[project].finalCost;   // sold → locked
   return {
     hasData,
     balance,
@@ -1382,7 +1429,7 @@ function toggleEditMode(project) {
 function renderStages(project) {
   const container = document.getElementById('stages-' + project);
   if (!container) return;
-  const store = S.get('phasestages_' + project, {});
+  const store = phaseStageStore(project);
   // Use the spend-aware status so a phase with QuickBooks spend shows "In Progress".
   const statusByPhase = {};
   computePhases(project).rows.forEach(r => { statusByPhase[r.phase] = r.status; });
@@ -1438,7 +1485,7 @@ function zillowPrice(project) {
 // Projected sale price: the Zillow-synced list price, else the PLAN_DATA figure.
 // (A price saved in the Admin budget editor still overrides this.)
 function salePriceFor(project) {
-  return zillowPrice(project)?.price || PLAN_DATA[project]?.projectedSalePrice || 0;
+  return SALES[project]?.price || zillowPrice(project)?.price || PLAN_DATA[project]?.projectedSalePrice || 0;
 }
 
 // Live QuickBooks cost to date (Inventory Asset): GL register total, then the
@@ -1461,7 +1508,35 @@ function getDefaultBudget(p) {
   };
 }
 
+// Budget Snapshot for a sold house: final numbers only, no QuickBooks sync.
+function renderSoldBudget(project) {
+  const s = saleResult(project);
+  const budget = PHASE_ORDER.reduce((t, ph) => t + phaseBudget(project, ph), 0);
+  const diff = Math.round((budget - s.finalCost) * 100) / 100;
+  const box = (label, value, cls, sub) => `<div class="budget-item">
+          <div class="b-label">${label}</div>
+          <div class="b-value ${cls}">${value}</div>
+          <div style="font-size:0.68rem;color:var(--text-muted);margin-top:4px;">${sub}</div>
+        </div>`;
+  document.getElementById('budget-' + project).innerHTML = `
+    <div class="card">
+      <div class="section-header">
+        <div class="card-title">Final Sale Results</div>
+        <span class="badge badge-green">✓ Sold ${saleDateLabel(s.closed)} · 🔒 Locked</span>
+      </div>
+      <div class="budget-grid">
+        ${box('Sale Price', fmt2(s.price), 'gold', 'Contract price')}
+        ${box('Selling Costs', fmt2(s.selling), 'red', `Buyer credit ${fmt(s.concessions)} · commission ${fmt(s.commission)} · title ${fmt(s.titleFees)}`)}
+        ${box('Final Build Cost', fmt2(s.finalCost), 'red', 'Actual from QuickBooks at closing')}
+        ${box(diff >= 0 ? 'Under Plan' : 'Over Plan', fmt2(Math.abs(diff)), diff >= 0 ? 'green' : 'red', `Plan was ${fmt(budget)}`)}
+        ${box('Final Profit', fmt2(s.profit), s.profit >= 0 ? 'green' : 'red', 'Before holding costs (taxes, utilities, insurance)')}
+        ${box('ROI · Return on Cost', s.roi.toFixed(1) + '%', s.roi >= 0 ? 'green' : 'red', `Profit ÷ all-in cost of ${fmt2(s.allIn)}`)}
+      </div>
+    </div>`;
+}
+
 function renderBudget(project) {
+  if (SALES[project]) { renderSoldBudget(project); return; }
   const stored = S.get('budget_' + project, null);
   const b = stored || getDefaultBudget(project);
   // Prefer the live GL register total (summed from the nightly QB GeneralLedger
@@ -2202,10 +2277,11 @@ function getMarketData() {
 // Days-on-market is COMPUTED from the MLS list date every render, so it
 // always reflects today without manual edits. Views are user-entered
 // (no MLS API) and sync across devices via the 'listing_stats' doc.
-function daysOnMarket(p) {
+// Stops counting at closing once a house has sold (soldOn = 'YYYY-MM-DD').
+function daysOnMarket(p, soldOn) {
   if (!p || !p.listDate) return null;
   const start = new Date(p.listDate + 'T00:00:00');
-  const now = new Date();
+  const now = soldOn ? new Date(soldOn + 'T00:00:00') : new Date();
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const days = Math.round((today - start) / 86400000);
   return days < 0 ? 0 : days;
@@ -2267,7 +2343,8 @@ function renderProjectDetail(project) {
 
   // Stored overrides from admin
   const stored = S.get('budget_' + project, null);
-  const saleOverride = stored?.projectedSalePrice || 0;
+  const sold = saleResult(project);
+  const saleOverride = sold ? 0 : (stored?.projectedSalePrice || 0);
   const displaySale = saleOverride || salePriceFor(project);
   const zp = zillowPrice(project);
   const priceSrc = saleOverride ? 'Set in Admin' : zp ? `Zillow list price${zp.updated ? ' · synced ' + zp.updated : ''}` : '';
@@ -2290,6 +2367,15 @@ function renderProjectDetail(project) {
   const ppsf = p.sqftTotal > 0 ? (displaySale / p.sqftTotal).toFixed(0) : 0;
   const displayProfit = projProfit;
   const displayMargin = displaySale > 0 ? (displayProfit / displaySale * 100).toFixed(1) : 0;
+
+  const soldBlock = sold ? `<div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);">
+            <div style="font-size:0.72rem;text-transform:uppercase;color:var(--text-muted);margin-bottom:6px;">Final Sale Price</div>
+            <span class="price-tag">${fmt(sold.price)}</span>
+            <div style="margin-top:10px;font-size:0.8rem;">
+              ${fmt(sold.price)} ÷ ${p.sqftTotal.toLocaleString()} sqft = <strong style="color:var(--text);">$${ppsf}/sqft</strong>
+              · ${fmt(sold.price - sold.concessions)} after the ${fmt(sold.concessions)} buyer credit · last listed at ${fmt(p.listPrice)}
+            </div>
+          </div>` : '';
 
   // ROI calculator defaults — cash-on-cash uses Falcon's cash in (cost − financed draws).
   const hasFinancing = !!LOAN_INFO[project];   // 326 is financed even before any draw is recorded
@@ -2377,7 +2463,7 @@ function renderProjectDetail(project) {
             ${p.listingUrl
               ? `<a href="${p.listingUrl}" target="_blank" rel="noopener" title="View the public listing" style="font-size:0.72rem;background:rgba(93,179,228,0.15);color:var(--blue);padding:2px 8px;border-radius:4px;font-weight:600;text-decoration:none;">MLS ${p.mls} ↗</a>`
               : `<span style="font-size:0.72rem;background:rgba(93,179,228,0.15);color:var(--blue);padding:2px 8px;border-radius:4px;font-weight:600;">MLS ${p.mls}</span>`}
-            ${(() => { const dom = daysOnMarket(p); return dom !== null ? `<span style="font-size:0.72rem;color:var(--blue);font-weight:600;" title="Listed ${p.listDate}">● ${dom === 0 ? 'Listed today' : dom + ' day' + (dom === 1 ? '' : 's') + ' on market'}</span>` : ''; })()}
+            ${(() => { const dom = daysOnMarket(p, sold?.closed); if (sold) return `<span style="font-size:0.72rem;color:var(--green);font-weight:600;">✓ Sold ${saleDateLabel(sold.closed)} · ${dom} days on market</span>`; return dom !== null ? `<span style="font-size:0.72rem;color:var(--blue);font-weight:600;" title="Listed ${p.listDate}">● ${dom === 0 ? 'Listed today' : dom + ' day' + (dom === 1 ? '' : 's') + ' on market'}</span>` : ''; })()}
             ${(() => {
               const v = getListingViews(project);
               if (!v) return `<span onclick="setListingViews('${project}')" title="Click to set listing views" style="font-size:0.72rem;color:var(--text-muted);font-weight:600;cursor:pointer;">👁 + views</span>`;
@@ -2398,7 +2484,7 @@ function renderProjectDetail(project) {
               ${c.title?`<strong style="color:var(--text);">${c.title}</strong><br>`:''}${c.line?`${c.line}<br>`:''}${c.price?`<strong style="color:var(--gold);">${c.price}</strong>`:''}${c.note?` · ${c.note}`:''}
             </div>`).join('')}
           </div>
-          <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);">
+          ${sold ? soldBlock : `<div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);">
             <div style="font-size:0.72rem;text-transform:uppercase;color:var(--text-muted);margin-bottom:6px;">Recommended List Price</div>
             <span class="price-tag">${fmt(displaySale)}</span>${priceSrc ? `<span style="font-size:0.68rem;color:var(--text-muted);margin-left:6px;">${priceSrc}</span>` : ''}
             <span class="price-range">Conservative: ${fmt(Math.round(displaySale*0.96))} &nbsp;·&nbsp; Optimistic: ${fmt(Math.round(displaySale*1.04))}</span>
@@ -2420,11 +2506,11 @@ function renderProjectDetail(project) {
               </div>
             </div>
           </div>
-          <div style="margin-top:10px;font-size:0.75rem;color:var(--text-muted);font-style:italic;">${p.compNotes}</div>
+          <div style="margin-top:10px;font-size:0.75rem;color:var(--text-muted);font-style:italic;">${p.compNotes}</div>`}
         </div>
       </div>
-    ${roiCard}`;
-  applyROIScenario(project);
+    ${sold ? '' : roiCard}`;
+  if (!sold) applyROIScenario(project);
 }
 
 // Total drawn across a project's construction/investor loans (0 if cash-financed).
@@ -2508,7 +2594,7 @@ function renderPhaseBudget(project) {
   const totalSpent  = phases.reduce((s,p) => s + p.spent, 0);
   const totalBudget = phases.reduce((s,p) => s + p.budget, 0);
   const statusColor = { done:'var(--green)', active:'var(--orange)', pending:'var(--text-muted)' };
-  const syncBadge = computed.hasData
+  const syncBadge = SALES[project] ? `<span class="badge badge-green">🔒 Final</span>` : computed.hasData
     ? `<span class="qb-live">● Live from QB${computed.lastSync ? ' · ' + computed.lastSync : ''}</span>`
     : `<span class="badge badge-gray">Awaiting QB sync</span>`;
   const predMap = (project === '326' && predict326On()) ? predictedBudget326() : null;
@@ -2718,8 +2804,8 @@ function parseAPRaw() {
   }); };
   walk(rep.Rows?.Row);
   // Per-project GL vendor rows for the fallback attribution.
-  const gl = { '330': parseGLRows(S.get('gl_330', null)) || [],
-               '326': parseGLRows(S.get('gl_326', null)) || [] };
+  const gl = { '330': projectGLRows('330') || [],
+               '326': projectGLRows('326') || [] };
   const attribute = (vendor, amount) => {
     const v = normVendor(vendor); if (!v) return null;
     const v0 = v.split(' ')[0];
@@ -2862,7 +2948,7 @@ function vendorTokens(s) { return normVendor(s).split(' ').filter(t => t.length 
 
 // Sum QB GL spend grouped by payee → { normKey: {name, total} }.
 function glVendorTotals(project) {
-  const rows = parseGLRows(S.get('gl_' + project, null)) || [];
+  const rows = projectGLRows(project) || [];
   const map = {};
   rows.forEach(r => {
     const name = (r.payee || '').trim();
@@ -2898,7 +2984,7 @@ function qbActualForVendor(vendor, glTotals) {
 
 // Per-vendor GL lines (keeps memo so multi-row vendors can be split by description).
 function glVendorLines(project) {
-  const rows = parseGLRows(S.get('gl_' + project, null)) || [];
+  const rows = projectGLRows(project) || [];
   const map = {};
   rows.forEach(r => {
     const key = normVendor((r.payee || '').trim());
@@ -3228,7 +3314,7 @@ function vendorKeyMatch(vendor, keys) {
 // "<vendor>::<tag>" for a carved-out purchase (GL_CARVEOUTS).
 function buildMaterialRows(project) {
   const manual  = getMaterials(project);
-  const glRows  = parseGLRows(S.get('gl_' + project, null)) || [];
+  const glRows  = projectGLRows(project) || [];
   const bids    = getBids().filter(b => b.project === project && b.status !== 'discarded');
 
   // Phases shown here (lot / loan / sale are tracked on their own cards).
@@ -3331,7 +3417,7 @@ function buildMaterialRows(project) {
 
 // Every construction phase complete (lot, loan and listing/sale aren't construction).
 function projectBuilt(project) {
-  return PHASE_ORDER.filter(ph => !['Lot Acquired', 'Loan / Financing', 'Listing / Sale'].includes(ph))
+  return !!SALES[project] || PHASE_ORDER.filter(ph => !['Lot Acquired', 'Loan / Financing', 'Listing / Sale'].includes(ph))
     .every(ph => phaseStageStatus(project, ph).status === 'done');
 }
 
@@ -3632,6 +3718,11 @@ function renderBudgetEditor() {
   if (!container) return;
   const projects = [{ k:'330', n:'330 Roddy Branch' }, { k:'326', n:'326 Roddy Branch' }];
   container.innerHTML = projects.map(p => {
+    const sold = saleResult(p.k);
+    if (sold) return `<div style="margin-bottom:20px;">
+      <div style="font-weight:700;color:var(--gold);margin-bottom:6px;">${p.n}</div>
+      <div style="font-size:0.8rem;color:var(--text-muted);">🔒 Sold ${saleDateLabel(sold.closed)} for ${fmt(sold.price)}. Final numbers are locked.</div>
+    </div><hr class="divider">`;
     const stored = S.get('budget_'+p.k, null);
     const b = stored || getDefaultBudget(p.k);
     // Live Inventory Asset balance — same resolution the dashboard uses: the
@@ -4104,7 +4195,7 @@ function seedEmployees() {
 // Every section starts collapsed on each visit EXCEPT the defaults below.
 // Expanding/collapsing (via a chip jump or a header click) is remembered for
 // THIS session only — nothing persists, so the page resets clean on reload.
-const DEFAULT_OPEN = ['budget-snapshot'];   // open on load until manually closed
+const DEFAULT_OPEN = ['budget-snapshot', 'final-sale-results'];   // open on load until manually closed
 const expandedKeys = new Set(DEFAULT_OPEN); // session-only: which section titles are open
 function cardCollapseKey(card) {
   const t = card.querySelector('.card-title');
@@ -4310,7 +4401,7 @@ function getBids() {
 // multi-trade vendor's other spend isn't counted (e.g. Witt rebar/footer in Foundation
 // won't hit a Witt truss bid in Framing). Returns {actual, variance, level, label}.
 function bidActualMeta(project, vendor, bidAmount, phase) {
-  const rows = parseGLRows(S.get('gl_' + project, null)) || [];
+  const rows = projectGLRows(project) || [];
   const toks = vendorTokens(vendor);
   const vnorm = normVendor(vendor);
   const vmatch = (payee) => {
