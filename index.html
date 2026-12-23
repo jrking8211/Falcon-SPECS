@@ -1050,6 +1050,20 @@ function phaseStageStatus(project, phaseName) {
 const SIZE_FACTOR_326 = 2796 / 2769;                            // ≈ 1.0097 (+1.0%)
 const PHASE_PREMIUM_326 = { 'Framing & Exterior Shell': 1.08 }; // 9:12 roof + dormer
 const PREDICT_EXCLUDE_326 = new Set(['Lot Acquired', 'Loan / Financing']);
+// Finishes Jeffrey changed on 326 vs 330 (Dec 22 2026). `saves` comes off the
+// phase prediction, so it holds through every QuickBooks sync; 330 is untouched.
+// `vendors` says which 330-based Materials estimates carry the saving (sums to
+// `saves`). Estimates, not bids — update `saves` + `vendors` as quotes come in.
+const FINISH_CHANGES_326 = [
+  { item: 'Dutch lap vinyl instead of painted LP', phase: 'Framing & Exterior Shell', saves: 14500, vendors: { 'universal paint': 8250, 'witt': 6250 } },
+  { item: 'Simpler tile',                          phase: 'Interior Finishes',        saves: 6500,  vendors: { 'cella': 6500 } },
+  { item: 'Linear electric fireplace with shiplap', phase: 'Interior Finishes',       saves: 2000,  vendors: { 'archie': 2000 } },
+];
+const finishSavings326 = phase => FINISH_CHANGES_326.reduce((s, c) => s + (c.phase === phase ? c.saves : 0), 0);
+// Saving to take off one vendor's 330-based estimate in a phase.
+const finishVendorSavings326 = (phase, vendor) => FINISH_CHANGES_326.reduce((s, c) =>
+  s + (c.phase !== phase ? 0 : Object.entries(c.vendors).reduce((t, [k, v]) =>
+    t + ((vendor || '').toLowerCase().includes(k) ? v : 0), 0)), 0);
 
 function predict326On() { return localStorage.getItem('fd_predict_326') !== '0'; } // default ON
 function setPredict326(on) {
@@ -1078,7 +1092,7 @@ function predictedBudget326() {
     // Listing / Sale actual to copy — keep using the plan for that phase.
     const done = phase !== 'Listing / Sale' && phaseStageStatus('330', phase).status === 'done';
     const basis = done ? (spent[phase] || 0) : phaseBudget('330', phase);
-    map[phase] = { value: Math.round(basis * SIZE_FACTOR_326 * (PHASE_PREMIUM_326[phase] || 1)),
+    map[phase] = { value: Math.max(0, Math.round(basis * SIZE_FACTOR_326 * (PHASE_PREMIUM_326[phase] || 1)) - finishSavings326(phase)),
                    basis: done ? 'actual' : 'plan' };
   });
   _pred326Cache = { key, map };
@@ -2660,7 +2674,7 @@ function renderPhaseBudget(project) {
         </tbody>
       </table></div>
       ${predMap ? `<div style="font-size:0.72rem;color:var(--text-muted);margin-top:8px;font-style:italic;">
-        🔮 Estimates predicted from 330: completed 330 phases use <strong>actual cost</strong> (↗330·act), the rest use 330's plan — adjusted +${((SIZE_FACTOR_326 - 1) * 100).toFixed(1)}% for size, with a +${Math.round((PHASE_PREMIUM_326['Framing & Exterior Shell'] - 1) * 100)}% premium on Framing/Exterior for the 9:12 roof + dormer. Lot &amp; Loan aren't predicted. Edit any phase to pin it.${hasPinned ? ` <a onclick="resetPredict326()" style="color:var(--gold);cursor:pointer;text-decoration:underline;">Reset ${Object.keys(ov326).length} pinned</a>` : ''}
+        🔮 Estimates predicted from 330: completed 330 phases use <strong>actual cost</strong> (↗330·act), the rest use 330's plan — adjusted +${((SIZE_FACTOR_326 - 1) * 100).toFixed(1)}% for size, with a +${Math.round((PHASE_PREMIUM_326['Framing & Exterior Shell'] - 1) * 100)}% premium on Framing/Exterior for the 9:12 roof + dormer. Lot &amp; Loan aren't predicted. Less estimated savings from 326's finish changes: ${FINISH_CHANGES_326.map(c => `${c.item} (−${fmt(c.saves)})`).join(', ')}. Edit any phase to pin it.${hasPinned ? ` <a onclick="resetPredict326()" style="color:var(--gold);cursor:pointer;text-decoration:underline;">Reset ${Object.keys(ov326).length} pinned</a>` : ''}
       </div>` : ''}
       ${benchmarkBlock(phases, project)}
     </div>`;
@@ -3491,10 +3505,14 @@ function seedEstimatesFrom330(rows, PHASES) {
     });
     plan.forEach(([base, list, matches]) => {
       const total = list.reduce((s, [, r]) => s + r.actual, 0);
+      // 326's cheaper finishes come off that vendor's main line (not its carve-outs).
+      let saved = carveOf(base) ? 0 : finishVendorSavings326(ph, list[0][1].vendor);
       if (!matches) {
         // 326 has no line for this 330 scope yet → estimate-only row(s), one per 330 line.
         list.forEach(([k, r]) => {
-          rows[ph][k] = { vendor: r.vendor, label: r.label || '', est: Math.round(r.actual * factor), estSrc: '330',
+          const full = Math.round(r.actual * factor), cut = Math.min(full, saved);
+          saved -= cut;
+          rows[ph][k] = { vendor: r.vendor, label: r.label || '', est: full - cut, estSrc: '330',
                           actual: 0, status: '', neededBy: '', _i: null, _bidId: null, _act330: r.actual };
         });
         return;
@@ -3503,7 +3521,7 @@ function seedEstimatesFrom330(rows, PHASES) {
       const row = rows[ph][matches[0]];
       row._act330 = total;
       if (row.estSrc === 'bid' || (row.estSrc === 'manual' && row._costTyped)) return;
-      row.est = Math.round(total * factor); row.estSrc = '330';
+      row.est = Math.max(0, Math.round(total * factor) - saved); row.estSrc = '330';
     });
   });
 }
